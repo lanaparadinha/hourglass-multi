@@ -1,0 +1,425 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.Windows.Forms;
+
+namespace HourglassMulti
+{
+    public enum TimerState { Idle, Running, Paused, Expired }
+
+    /// <summary>Um contador (um "Hourglass") dentro da janela.</summary>
+    public class TimerCard : UserControl
+    {
+        public event EventHandler RemoveRequested;
+        public event EventHandler TimerExpired;
+        public event EventHandler Changed;
+
+        static readonly Color CardBack = Color.White;
+        static readonly Color FlashBack = Color.FromArgb(255, 205, 205);
+        static readonly Color ExpiredBack = Color.FromArgb(255, 238, 238);
+        static readonly Color TitleColor = Color.FromArgb(110, 110, 110);
+        static readonly Color PlaceholderColor = Color.FromArgb(185, 185, 185);
+        static readonly Color RunColor = Color.FromArgb(0, 120, 215);
+        static readonly Color PauseColor = Color.FromArgb(230, 150, 0);
+        static readonly Color ExpireColor = Color.FromArgb(215, 40, 40);
+
+        readonly Label lblTitle;
+        readonly TextBox txtTitle;
+        readonly TextBox txtTime;
+        readonly Label btnClose;
+        readonly LinkLabel lnkStart, lnkPause, lnkResume, lnkStop, lnkRestart;
+        readonly List<LinkLabel> allLinks = new List<LinkLabel>();
+        readonly ToolTip tip = new ToolTip();
+
+        string title = "";
+        string input = "5 minutes";
+        TimeSpan total, remaining;
+        DateTime endUtc, expiredAtUtc;
+        bool acknowledged;
+        bool editingTime;
+        float progress; // 0..1 (fração restante)
+        Color barColor = RunColor;
+
+        public TimerState State { get; private set; }
+        public bool IsRinging { get { return State == TimerState.Expired && !acknowledged; } }
+
+        public string Title { get { return title; } set { title = (value ?? "").Trim(); UpdateTitleLabel(); } }
+        public string Input { get { return input; } }
+
+        public TimeSpan Remaining
+        {
+            get
+            {
+                if (State == TimerState.Running) return endUtc - DateTime.UtcNow;
+                if (State == TimerState.Paused) return remaining;
+                return TimeSpan.Zero;
+            }
+        }
+
+        public TimerCard()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = CardBack;
+            Height = Ui.Px(100);
+            Margin = new Padding(Ui.Px(6), Ui.Px(6), Ui.Px(6), 0);
+
+            lblTitle = new Label { AutoSize = false, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI", 9f), Cursor = Cursors.IBeam };
+            lblTitle.Click += delegate { BeginEditTitle(); };
+
+            txtTitle = new TextBox { Visible = false, BorderStyle = BorderStyle.FixedSingle, TextAlign = HorizontalAlignment.Center, Font = new Font("Segoe UI", 9f) };
+            txtTitle.KeyDown += TxtTitle_KeyDown;
+            txtTitle.LostFocus += delegate { EndEditTitle(true); };
+
+            txtTime = new TextBox { BorderStyle = BorderStyle.None, TextAlign = HorizontalAlignment.Center, Font = new Font("Segoe UI Light", 16f), BackColor = CardBack };
+            txtTime.KeyDown += TxtTime_KeyDown;
+            txtTime.GotFocus += TxtTime_GotFocus;
+            txtTime.LostFocus += TxtTime_LostFocus;
+            tip.SetToolTip(txtTime, "Ex.: 90 seconds, 5 min, 1h30m, 1:30, 25 (minutos), until 17:30, até 5pm");
+
+            btnClose = new Label { Text = "×", AutoSize = false, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI", 11f), ForeColor = Color.FromArgb(160, 160, 160), Cursor = Cursors.Hand };
+            btnClose.Click += delegate { if (RemoveRequested != null) RemoveRequested(this, EventArgs.Empty); };
+            btnClose.MouseEnter += delegate { btnClose.ForeColor = ExpireColor; };
+            btnClose.MouseLeave += delegate { btnClose.ForeColor = Color.FromArgb(160, 160, 160); };
+            tip.SetToolTip(btnClose, "Remover contador");
+
+            lnkStart = MakeLink("Start", delegate { Start(); });
+            lnkPause = MakeLink("Pause", delegate { Pause(); });
+            lnkResume = MakeLink("Resume", delegate { Resume(); });
+            lnkStop = MakeLink("Stop", delegate { Stop(); });
+            lnkRestart = MakeLink("Restart", delegate { Restart(); });
+
+            Controls.Add(lblTitle);
+            Controls.Add(txtTitle);
+            Controls.Add(txtTime);
+            Controls.Add(btnClose);
+
+            Click += delegate { Acknowledge(); };
+            lblTitle.MouseDown += delegate { Acknowledge(); };
+
+            SetState(TimerState.Idle);
+            UpdateTitleLabel();
+        }
+
+        LinkLabel MakeLink(string text, EventHandler onClick)
+        {
+            var l = new LinkLabel
+            {
+                Text = text,
+                AutoSize = true,
+                Font = new Font("Segoe UI", 9f),
+                LinkBehavior = LinkBehavior.HoverUnderline,
+                LinkColor = RunColor,
+                ActiveLinkColor = RunColor,
+                BackColor = Color.Transparent,
+                Padding = new Padding(0),
+                Margin = new Padding(0)
+            };
+            l.LinkClicked += delegate { Acknowledge(); onClick(l, EventArgs.Empty); };
+            Controls.Add(l);
+            allLinks.Add(l);
+            return l;
+        }
+
+        // ------------------------------------------------------------------ layout
+
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            base.OnLayout(e);
+            int w = ClientSize.Width;
+            if (w <= 0 || btnClose == null || lnkRestart == null) return;
+            int closeSize = Ui.Px(22);
+            btnClose.SetBounds(w - closeSize - Ui.Px(2), Ui.Px(2), closeSize, closeSize);
+            lblTitle.SetBounds(closeSize + Ui.Px(4), Ui.Px(6), w - 2 * (closeSize + Ui.Px(4)), Ui.Px(20));
+            txtTitle.SetBounds(closeSize + Ui.Px(4), Ui.Px(5), w - 2 * (closeSize + Ui.Px(4)), Ui.Px(22));
+            txtTime.SetBounds(Ui.Px(10), Ui.Px(30), w - Ui.Px(20), txtTime.PreferredHeight);
+            LayoutLinks();
+        }
+
+        void LayoutLinks()
+        {
+            int gap = Ui.Px(14);
+            int totalW = 0, count = 0;
+            foreach (var l in allLinks) if (l.Visible) { totalW += l.PreferredWidth; count++; }
+            if (count == 0) return;
+            totalW += gap * (count - 1);
+            int x = (ClientSize.Width - totalW) / 2;
+            int y = Ui.Px(68);
+            foreach (var l in allLinks)
+            {
+                if (!l.Visible) continue;
+                l.Location = new Point(x, y);
+                x += l.PreferredWidth + gap;
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            int h = Ui.Px(4);
+            int w = ClientSize.Width;
+            using (var bg = new SolidBrush(Color.FromArgb(235, 235, 235)))
+                e.Graphics.FillRectangle(bg, 0, ClientSize.Height - h, w, h);
+            float frac = Math.Max(0f, Math.Min(1f, progress));
+            if (frac > 0)
+                using (var b = new SolidBrush(barColor))
+                    e.Graphics.FillRectangle(b, 0, ClientSize.Height - h, w * frac, h);
+        }
+
+        // ------------------------------------------------------------------ título
+
+        void UpdateTitleLabel()
+        {
+            if (string.IsNullOrEmpty(title))
+            {
+                lblTitle.Text = "Click to add title";
+                lblTitle.ForeColor = PlaceholderColor;
+            }
+            else
+            {
+                lblTitle.Text = title;
+                lblTitle.ForeColor = TitleColor;
+            }
+        }
+
+        void BeginEditTitle()
+        {
+            txtTitle.Text = title;
+            txtTitle.Visible = true;
+            lblTitle.Visible = false;
+            txtTitle.Focus();
+            txtTitle.SelectAll();
+        }
+
+        void EndEditTitle(bool commit)
+        {
+            if (!txtTitle.Visible) return;
+            if (commit) title = txtTitle.Text.Trim();
+            txtTitle.Visible = false;
+            lblTitle.Visible = true;
+            UpdateTitleLabel();
+            if (commit) RaiseChanged();
+        }
+
+        void TxtTitle_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; EndEditTitle(true); txtTime.Focus(); }
+            else if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; EndEditTitle(false); Parent.Focus(); }
+        }
+
+        // ------------------------------------------------------------------ campo de tempo
+
+        void TxtTime_GotFocus(object sender, EventArgs e)
+        {
+            Acknowledge();
+            editingTime = true;
+            if (State != TimerState.Idle)
+            {
+                txtTime.Text = input;
+            }
+            BeginInvoke(new MethodInvoker(txtTime.SelectAll));
+        }
+
+        void TxtTime_LostFocus(object sender, EventArgs e)
+        {
+            editingTime = false;
+            if (State == TimerState.Idle)
+            {
+                // guarda o texto digitado mesmo sem iniciar
+                if (txtTime.Text.Trim().Length > 0 && txtTime.Text.Trim() != input) { input = txtTime.Text.Trim(); RaiseChanged(); }
+                txtTime.Text = input;
+            }
+            RefreshDisplay();
+        }
+
+        void TxtTime_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.SuppressKeyPress = true;
+                if (StartFromText(txtTime.Text)) Parent.Focus();
+            }
+            else if (e.KeyCode == Keys.Escape)
+            {
+                e.SuppressKeyPress = true;
+                txtTime.Text = input;
+                Parent.Focus();
+            }
+        }
+
+        // ------------------------------------------------------------------ ações
+
+        public void Start()
+        {
+            StartFromText(editingTime ? txtTime.Text : input);
+        }
+
+        bool StartFromText(string text)
+        {
+            TimeSpan dur;
+            if (!TimeParser.TryParse(text, DateTime.Now, out dur))
+            {
+                txtTime.ForeColor = ExpireColor;
+                tip.Show("Não entendi esse tempo. Ex.: 90 seconds, 5 min, 1h30m, 1:30, until 17:30", txtTime, 0, txtTime.Height + 2, 3000);
+                return false;
+            }
+            txtTime.ForeColor = SystemColors.WindowText;
+            input = text.Trim();
+            total = dur;
+            endUtc = DateTime.UtcNow + dur;
+            acknowledged = false;
+            editingTime = false;
+            SetState(TimerState.Running);
+            RaiseChanged();
+            return true;
+        }
+
+        public void Pause()
+        {
+            if (State != TimerState.Running) return;
+            remaining = endUtc - DateTime.UtcNow;
+            SetState(TimerState.Paused);
+            RaiseChanged();
+        }
+
+        public void Resume()
+        {
+            if (State != TimerState.Paused) return;
+            endUtc = DateTime.UtcNow + remaining;
+            SetState(TimerState.Running);
+            RaiseChanged();
+        }
+
+        public void Stop()
+        {
+            acknowledged = true;
+            SetState(TimerState.Idle);
+            RaiseChanged();
+        }
+
+        public void Restart()
+        {
+            StartFromText(input);
+        }
+
+        public void Acknowledge()
+        {
+            if (State == TimerState.Expired && !acknowledged)
+            {
+                acknowledged = true;
+                RefreshDisplay();
+                RaiseChanged();
+            }
+        }
+
+        void SetState(TimerState s)
+        {
+            State = s;
+            lnkStart.Visible = s == TimerState.Idle;
+            lnkPause.Visible = s == TimerState.Running;
+            lnkResume.Visible = s == TimerState.Paused;
+            lnkStop.Visible = s != TimerState.Idle;
+            lnkRestart.Visible = s != TimerState.Idle;
+            LayoutLinks();
+            RefreshDisplay();
+        }
+
+        // ------------------------------------------------------------------ tick
+
+        /// <summary>Chamado pela janela a cada ~100 ms.</summary>
+        public void Tick()
+        {
+            if (State == TimerState.Running && DateTime.UtcNow >= endUtc)
+            {
+                expiredAtUtc = endUtc;
+                acknowledged = false;
+                SetState(TimerState.Expired);
+                if (TimerExpired != null) TimerExpired(this, EventArgs.Empty);
+                RaiseChanged();
+                return;
+            }
+            RefreshDisplay();
+        }
+
+        void RefreshDisplay()
+        {
+            DateTime now = DateTime.UtcNow;
+            string text;
+            Color back = CardBack;
+            switch (State)
+            {
+                case TimerState.Running:
+                    text = TimeParser.FormatLong(endUtc - now);
+                    progress = total.Ticks > 0 ? (float)((endUtc - now).TotalMilliseconds / total.TotalMilliseconds) : 0f;
+                    barColor = RunColor;
+                    break;
+                case TimerState.Paused:
+                    text = TimeParser.FormatLong(remaining);
+                    progress = total.Ticks > 0 ? (float)(remaining.TotalMilliseconds / total.TotalMilliseconds) : 0f;
+                    barColor = PauseColor;
+                    break;
+                case TimerState.Expired:
+                    TimeSpan since = now - expiredAtUtc;
+                    text = since.TotalSeconds < 1 ? "Timer expired" : "Expired " + TimeParser.FormatShort(since) + " ago";
+                    progress = 1f;
+                    barColor = ExpireColor;
+                    if (!acknowledged)
+                        back = ((long)(since.TotalMilliseconds / 500)) % 2 == 0 ? FlashBack : CardBack;
+                    else
+                        back = ExpiredBack;
+                    break;
+                default:
+                    text = input;
+                    progress = 0f;
+                    break;
+            }
+
+            if (!editingTime && txtTime.Text != text) txtTime.Text = text;
+            if (BackColor != back) { BackColor = back; txtTime.BackColor = back; }
+            Invalidate(new Rectangle(0, ClientSize.Height - Ui.Px(4), ClientSize.Width, Ui.Px(4)));
+        }
+
+        void RaiseChanged()
+        {
+            if (Changed != null) Changed(this, EventArgs.Empty);
+        }
+
+        // ------------------------------------------------------------------ persistência
+
+        public string Serialize()
+        {
+            string t = (title ?? "").Replace('\t', ' ');
+            string i = (input ?? "").Replace('\t', ' ');
+            long a = 0, b = total.Ticks;
+            if (State == TimerState.Running) a = endUtc.Ticks;
+            else if (State == TimerState.Paused) a = remaining.Ticks;
+            else if (State == TimerState.Expired) a = expiredAtUtc.Ticks;
+            return string.Join("\t", new[] { "T", t, i, State.ToString(), a.ToString(CultureInfo.InvariantCulture), b.ToString(CultureInfo.InvariantCulture), acknowledged ? "1" : "0" });
+        }
+
+        public static TimerCard Deserialize(string line)
+        {
+            string[] p = line.Split('\t');
+            if (p.Length < 7 || p[0] != "T") return null;
+            var c = new TimerCard();
+            c.title = p[1];
+            c.input = p[2].Length > 0 ? p[2] : "5 minutes";
+            TimerState st;
+            if (!Enum.TryParse(p[3], out st)) st = TimerState.Idle;
+            long a, b;
+            long.TryParse(p[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out a);
+            long.TryParse(p[5], NumberStyles.Integer, CultureInfo.InvariantCulture, out b);
+            c.total = new TimeSpan(b);
+            c.acknowledged = p[6] == "1";
+            switch (st)
+            {
+                case TimerState.Running: c.endUtc = new DateTime(a, DateTimeKind.Utc); break;
+                case TimerState.Paused: c.remaining = new TimeSpan(a); break;
+                case TimerState.Expired: c.expiredAtUtc = new DateTime(a, DateTimeKind.Utc); c.acknowledged = true; break;
+            }
+            c.SetState(st);
+            c.UpdateTitleLabel();
+            return c;
+        }
+    }
+}
