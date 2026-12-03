@@ -294,6 +294,9 @@ namespace HourglassMulti
             Acknowledge();
             if (State == TimerState.Idle)
             {
+                // o campo pode ainda mostrar a contagem (ex.: foco caiu aqui ao esconder o link Stop);
+                // a edição sempre parte do tempo configurado, nunca do tempo restante
+                txtTime.Text = input;
                 editingTime = true;
                 BeginInvoke(new MethodInvoker(txtTime.SelectAll));
             }
@@ -401,6 +404,7 @@ namespace HourglassMulti
             flashUntilUtc = DateTime.MinValue;
             UpdateLoopLabel();
             SetState(TimerState.Idle);
+            if (ContainsFocus) ClearFocus();   // não deixa o cursor cair no campo de tempo
             RaiseChanged();
         }
 
