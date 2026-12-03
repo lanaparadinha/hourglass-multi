@@ -24,11 +24,22 @@ namespace HourglassMulti
         readonly NotifyIcon tray;
         readonly ContextMenuStrip optionsMenu;
         readonly ToolStripMenuItem miTopMost, miSound, miLoop, miNotify;
+        readonly CheckBox chkTop;
+        int tickCount;
         readonly SoundPlayer player;
         bool looping;
         bool loading;
 
-        static string DataDir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HourglassMulti"); } }
+        /// <summary>Pasta dos dados. A variável de ambiente HOURGLASS_DATA permite outra pasta (testes / modo portátil).</summary>
+        public static string DataDir
+        {
+            get
+            {
+                string env = Environment.GetEnvironmentVariable("HOURGLASS_DATA");
+                if (!string.IsNullOrEmpty(env)) return Path.GetFullPath(env);
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HourglassMulti");
+            }
+        }
         static string DataFile { get { return Path.Combine(DataDir, "timers.txt"); } }
 
         public MainForm()
@@ -38,8 +49,8 @@ namespace HourglassMulti
             BackColor = Color.FromArgb(240, 240, 240);
             Font = new Font("Segoe UI", 9f);
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(Ui.Px(340), Ui.Px(3 * 106 + 40));
-            MinimumSize = new Size(Ui.Px(260), Ui.Px(180));
+            ClientSize = new Size(Ui.Px(390), Ui.Px(3 * 106 + 40));
+            MinimumSize = new Size(Ui.Px(300), Ui.Px(180));
             KeyPreview = true;
 
             flow = new CardPanel
@@ -54,7 +65,7 @@ namespace HourglassMulti
             flow.Click += delegate { flow.Focus(); };
 
             bottomBar = new Panel { Dock = DockStyle.Bottom, Height = Ui.Px(32), BackColor = Color.FromArgb(230, 230, 230) };
-            var lnkAdd = BarLink("+ New timer", delegate { AddCard(null, true); });
+            var lnkAdd = BarLink("+ New",delegate { AddCard(null, true); });
             var lnkStartAll = BarLink("Start all", delegate { foreach (var c in Cards) { if (c.State == TimerState.Idle) c.Start(); else if (c.State == TimerState.Paused) c.Resume(); } });
             var lnkPauseAll = BarLink("Pause all", delegate { foreach (var c in Cards) c.Pause(); });
             var lnkStopAll = BarLink("Stop all", delegate { foreach (var c in Cards) c.Stop(); });
@@ -63,14 +74,18 @@ namespace HourglassMulti
 
             var left = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Padding = new Padding(Ui.Px(6), Ui.Px(7), 0, 0), BackColor = Color.Transparent };
             left.Controls.AddRange(new Control[] { lnkAdd, lnkStartAll, lnkPauseAll, lnkStopAll });
-            var right = new FlowLayoutPanel { Dock = DockStyle.Right, Width = Ui.Px(34), Padding = new Padding(0, Ui.Px(2), 0, 0), BackColor = Color.Transparent };
+            chkTop = new CheckBox { Text = "On top", AutoSize = true, Margin = new Padding(0, Ui.Px(5), Ui.Px(6), 0), BackColor = Color.Transparent, Cursor = Cursors.Hand };
+            chkTop.CheckedChanged += delegate { SetTopMost(chkTop.Checked); };
+            new ToolTip().SetToolTip(chkTop, "Manter esta janela sempre por cima de todos os outros aplicativos");
+            var right = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, Padding = new Padding(0, Ui.Px(2), Ui.Px(4), 0), BackColor = Color.Transparent };
+            right.Controls.Add(chkTop);
             right.Controls.Add(lnkMenu);
             bottomBar.Controls.Add(left);
             bottomBar.Controls.Add(right);
 
             optionsMenu = new ContextMenuStrip();
             miTopMost = new ToolStripMenuItem("Always on top") { CheckOnClick = true };
-            miTopMost.CheckedChanged += delegate { TopMost = miTopMost.Checked; Save(); };
+            miTopMost.CheckedChanged += delegate { SetTopMost(miTopMost.Checked); };
             miSound = new ToolStripMenuItem("Play sound when expired") { CheckOnClick = true, Checked = true };
             miSound.CheckedChanged += delegate { if (!miSound.Checked) StopSound(); Save(); };
             miLoop = new ToolStripMenuItem("Loop sound until dismissed") { CheckOnClick = true, Checked = true };
@@ -128,6 +143,8 @@ namespace HourglassMulti
             card.RemoveRequested += delegate { RemoveCard(card); };
             card.TimerExpired += Card_Expired;
             card.Changed += delegate { Save(); };
+            card.DragMoved += Card_DragMoved;
+            card.DragEnded += delegate { Save(); };
             flow.Controls.Add(card);
             FitCards();
             if (focus)
@@ -145,6 +162,24 @@ namespace HourglassMulti
             card.Dispose();
             FitCards();
             Save();
+        }
+
+        void Card_DragMoved(object sender, EventArgs e)
+        {
+            var card = (TimerCard)sender;
+            Point screen = card.DragScreenPoint;
+            Point p = flow.PointToClient(screen);
+
+            // rola a lista quando o mouse encosta em cima/embaixo
+            int edge = Ui.Px(24), step = Ui.Px(12);
+            int scrollY = -flow.AutoScrollPosition.Y;
+            if (p.Y < edge) flow.AutoScrollPosition = new Point(0, Math.Max(0, scrollY - step));
+            else if (p.Y > flow.ClientSize.Height - edge) flow.AutoScrollPosition = new Point(0, scrollY + step);
+            p = flow.PointToClient(screen);
+
+            // nova posição = quantos outros cards têm o meio acima do mouse
+            int idx = Cards.Where(c => c != card).Count(c => c.Top + c.Height / 2 < p.Y);
+            if (flow.Controls.GetChildIndex(card) != idx) flow.Controls.SetChildIndex(card, idx);
         }
 
         void RemoveIdle()
@@ -178,6 +213,9 @@ namespace HourglassMulti
             var cards = Cards.ToList();
             foreach (var c in cards) c.Tick();
 
+            // "On top": a cada 2 s reafirma a posição, caso outro app tenha se colocado por cima
+            if (TopMost && ++tickCount % 20 == 0) Ui.KeepOnTop(this);
+
             if (looping && !cards.Any(c => c.IsRinging)) StopSound();
 
             // título da janela: contador mais próximo de terminar
@@ -199,17 +237,32 @@ namespace HourglassMulti
         void Card_Expired(object sender, EventArgs e)
         {
             var card = (TimerCard)sender;
+            string name = string.IsNullOrEmpty(card.Title) ? "Timer" : card.Title;
+            if (card.LastExpiryWasLoop)
+            {
+                // contador em loop: toca uma vez só (sem atrapalhar um alarme que já está tocando)
+                if (miSound.Checked && !looping) player.Play();
+                Ui.FlashWindow(this, 3);
+                if (miNotify.Checked && !loading)
+                    tray.ShowBalloonTip(4000, name + " - loop " + card.LoopCount, card.Input + " (restarted)", ToolTipIcon.Info);
+                return;
+            }
             if (miSound.Checked)
             {
                 if (miLoop.Checked) { player.PlayLooping(); looping = true; }
                 else player.Play();
             }
-            Ui.FlashWindow(this);
+            Ui.FlashWindow(this, 0);
             if (miNotify.Checked && !loading)
-            {
-                string name = string.IsNullOrEmpty(card.Title) ? "Timer" : card.Title;
                 tray.ShowBalloonTip(5000, name + " expired", card.Input, ToolTipIcon.Info);
-            }
+        }
+
+        void SetTopMost(bool on)
+        {
+            if (TopMost != on) TopMost = on;
+            if (miTopMost.Checked != on) miTopMost.Checked = on;
+            if (chkTop.Checked != on) chkTop.Checked = on;
+            Save();
         }
 
         void StopSound()

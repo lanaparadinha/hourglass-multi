@@ -19,7 +19,7 @@ namespace HourglassMulti
         static void Main()
         {
             bool created;
-            using (var mutex = new Mutex(true, "HourglassMulti_SingleInstance", out created))
+            using (var mutex = new Mutex(true, "HourglassMulti_" + MainForm.DataDir.ToLowerInvariant().GetHashCode().ToString("X8"), out created))
             {
                 if (!created)
                 {
@@ -107,15 +107,25 @@ namespace HourglassMulti
         struct FLASHWINFO { public uint cbSize; public IntPtr hwnd; public uint dwFlags; public uint uCount; public uint dwTimeout; }
         [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FLASHWINFO pwfi);
 
-        public static void FlashWindow(Form f)
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+        /// <summary>Recoloca a janela no topo da pilha "sempre visível", sem roubar o foco.</summary>
+        public static void KeepOnTop(Form f)
+        {
+            try { SetWindowPos(f.Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010); } // HWND_TOPMOST; NOSIZE|NOMOVE|NOACTIVATE
+            catch (Exception) { }
+        }
+
+        /// <summary>Pisca a barra de tarefas. count = 0: até a janela receber foco.</summary>
+        public static void FlashWindow(Form f, uint count)
         {
             try
             {
                 var fi = new FLASHWINFO();
                 fi.cbSize = (uint)Marshal.SizeOf(fi);
                 fi.hwnd = f.Handle;
-                fi.dwFlags = 3 | 12; // FLASHW_ALL | FLASHW_TIMERNOFG
-                fi.uCount = uint.MaxValue;
+                fi.dwFlags = count == 0 ? 3u | 12u : 3u; // FLASHW_ALL (| FLASHW_TIMERNOFG)
+                fi.uCount = count == 0 ? uint.MaxValue : count;
                 FlashWindowEx(ref fi);
             }
             catch (Exception) { }

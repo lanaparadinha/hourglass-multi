@@ -14,6 +14,8 @@ namespace HourglassMulti
         public event EventHandler RemoveRequested;
         public event EventHandler TimerExpired;
         public event EventHandler Changed;
+        public event EventHandler DragMoved;
+        public event EventHandler DragEnded;
 
         static readonly Color CardBack = Color.White;
         static readonly Color FlashBack = Color.FromArgb(255, 205, 205);
@@ -28,6 +30,8 @@ namespace HourglassMulti
         readonly TextBox txtTitle;
         readonly TextBox txtTime;
         readonly Label btnClose;
+        readonly Label grip;
+        readonly CheckBox chkLoop;
         readonly LinkLabel lnkStart, lnkPause, lnkResume, lnkStop, lnkRestart;
         readonly List<LinkLabel> allLinks = new List<LinkLabel>();
         readonly ToolTip tip = new ToolTip();
@@ -40,8 +44,15 @@ namespace HourglassMulti
         bool editingTime;
         float progress; // 0..1 (fração restante)
         Color barColor = RunColor;
+        bool loop;
+        int loopCount;
+        DateTime flashUntilUtc = DateTime.MinValue;
+        bool dragging;
 
         public TimerState State { get; private set; }
+        /// <summary>true se o último aviso foi de um contador em loop (que já reiniciou sozinho).</summary>
+        public bool LastExpiryWasLoop { get; private set; }
+        public int LoopCount { get { return loopCount; } }
         public bool IsRinging { get { return State == TimerState.Expired && !acknowledged; } }
 
         public string Title { get { return title; } set { title = (value ?? "").Trim(); UpdateTitleLabel(); } }
@@ -83,6 +94,17 @@ namespace HourglassMulti
             btnClose.MouseLeave += delegate { btnClose.ForeColor = Color.FromArgb(160, 160, 160); };
             tip.SetToolTip(btnClose, "Remover contador");
 
+            grip = new Label { AutoSize = false, Cursor = Cursors.SizeAll };
+            grip.Paint += Grip_Paint;
+            grip.MouseDown += Drag_MouseDown;
+            grip.MouseMove += Drag_MouseMove;
+            grip.MouseUp += Drag_MouseUp;
+            tip.SetToolTip(grip, "Arraste para mudar a ordem");
+
+            chkLoop = new CheckBox { Text = "Loop", AutoSize = true, Font = new Font("Segoe UI", 8.5f), ForeColor = Color.FromArgb(110, 110, 110), Cursor = Cursors.Hand };
+            chkLoop.CheckedChanged += delegate { loop = chkLoop.Checked; RaiseChanged(); };
+            tip.SetToolTip(chkLoop, "Quando o tempo acabar, avisa uma vez e recomeça sozinho");
+
             lnkStart = MakeLink("Start", delegate { Start(); });
             lnkPause = MakeLink("Pause", delegate { Pause(); });
             lnkResume = MakeLink("Resume", delegate { Resume(); });
@@ -93,8 +115,14 @@ namespace HourglassMulti
             Controls.Add(txtTitle);
             Controls.Add(txtTime);
             Controls.Add(btnClose);
+            Controls.Add(grip);
+            Controls.Add(chkLoop);
 
             Click += delegate { Acknowledge(); };
+            // também dá para arrastar pelo fundo do card
+            MouseDown += Drag_MouseDown;
+            MouseMove += Drag_MouseMove;
+            MouseUp += Drag_MouseUp;
             lblTitle.MouseDown += delegate { Acknowledge(); };
 
             SetState(TimerState.Idle);
@@ -111,7 +139,6 @@ namespace HourglassMulti
                 LinkBehavior = LinkBehavior.HoverUnderline,
                 LinkColor = RunColor,
                 ActiveLinkColor = RunColor,
-                BackColor = Color.Transparent,
                 Padding = new Padding(0),
                 Margin = new Padding(0)
             };
@@ -133,7 +160,49 @@ namespace HourglassMulti
             lblTitle.SetBounds(closeSize + Ui.Px(4), Ui.Px(6), w - 2 * (closeSize + Ui.Px(4)), Ui.Px(20));
             txtTitle.SetBounds(closeSize + Ui.Px(4), Ui.Px(5), w - 2 * (closeSize + Ui.Px(4)), Ui.Px(22));
             txtTime.SetBounds(Ui.Px(10), Ui.Px(30), w - Ui.Px(20), txtTime.PreferredHeight);
+            grip.SetBounds(Ui.Px(2), Ui.Px(2), Ui.Px(20), Ui.Px(24));
+            chkLoop.Location = new Point(Ui.Px(8), Ui.Px(67));
             LayoutLinks();
+        }
+
+        // ------------------------------------------------------------------ arrastar
+
+        void Grip_Paint(object sender, PaintEventArgs e)
+        {
+            using (var b = new SolidBrush(dragging ? RunColor : Color.FromArgb(175, 175, 175)))
+            {
+                float d = Ui.Px(3), gx = Ui.Px(5), gy = Ui.Px(5);
+                for (int r = 0; r < 3; r++)
+                    for (int c = 0; c < 2; c++)
+                        e.Graphics.FillEllipse(b, Ui.Px(5) + c * gx, Ui.Px(5) + r * gy, d, d);
+            }
+        }
+
+        void Drag_MouseDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            dragging = true;
+            grip.Invalidate();
+            Invalidate();
+        }
+
+        /// <summary>Posição do mouse (em coordenadas de tela) durante o arraste.</summary>
+        public Point DragScreenPoint { get; private set; }
+
+        void Drag_MouseMove(object sender, MouseEventArgs e)
+        {
+            if (!dragging) return;
+            DragScreenPoint = ((Control)sender).PointToScreen(e.Location);
+            if (DragMoved != null) DragMoved(this, EventArgs.Empty);
+        }
+
+        void Drag_MouseUp(object sender, MouseEventArgs e)
+        {
+            if (!dragging) return;
+            dragging = false;
+            grip.Invalidate();
+            Invalidate();
+            if (DragEnded != null) DragEnded(this, EventArgs.Empty);
         }
 
         void LayoutLinks()
@@ -164,6 +233,9 @@ namespace HourglassMulti
             if (frac > 0)
                 using (var b = new SolidBrush(barColor))
                     e.Graphics.FillRectangle(b, 0, ClientSize.Height - h, w * frac, h);
+            if (dragging)
+                using (var p = new Pen(RunColor, Ui.Px(2)))
+                    e.Graphics.DrawRectangle(p, Ui.Px(1), Ui.Px(1), w - Ui.Px(2), ClientSize.Height - Ui.Px(2));
         }
 
         // ------------------------------------------------------------------ título
@@ -268,6 +340,9 @@ namespace HourglassMulti
             total = dur;
             endUtc = DateTime.UtcNow + dur;
             acknowledged = false;
+            loopCount = 0;
+            flashUntilUtc = DateTime.MinValue;
+            UpdateLoopLabel();
             editingTime = false;
             SetState(TimerState.Running);
             RaiseChanged();
@@ -293,6 +368,9 @@ namespace HourglassMulti
         public void Stop()
         {
             acknowledged = true;
+            loopCount = 0;
+            flashUntilUtc = DateTime.MinValue;
+            UpdateLoopLabel();
             SetState(TimerState.Idle);
             RaiseChanged();
         }
@@ -304,6 +382,7 @@ namespace HourglassMulti
 
         public void Acknowledge()
         {
+            flashUntilUtc = DateTime.MinValue;
             if (State == TimerState.Expired && !acknowledged)
             {
                 acknowledged = true;
@@ -329,8 +408,34 @@ namespace HourglassMulti
         /// <summary>Chamado pela janela a cada ~100 ms.</summary>
         public void Tick()
         {
-            if (State == TimerState.Running && DateTime.UtcNow >= endUtc)
+            DateTime now = DateTime.UtcNow;
+            if (State == TimerState.Running && now >= endUtc && loop && total > TimeSpan.Zero)
             {
+                // loop: avisa uma vez e já recomeça
+                expiredAtUtc = endUtc;
+                TimeSpan clock;
+                if (TimeParser.IsClockTime(input) && TimeParser.TryParse(input, DateTime.Now.AddSeconds(1), out clock))
+                {
+                    total = clock;                 // "until 17:30" -> próximo 17:30
+                    endUtc = now + clock;
+                }
+                else
+                {
+                    long n = (now - endUtc).Ticks / total.Ticks + 1;  // pula ciclos perdidos (ex.: app fechado)
+                    endUtc = endUtc + new TimeSpan(total.Ticks * n);
+                }
+                loopCount++;
+                flashUntilUtc = now.AddSeconds(4);
+                LastExpiryWasLoop = true;
+                UpdateLoopLabel();
+                if (TimerExpired != null) TimerExpired(this, EventArgs.Empty);
+                RaiseChanged();
+                RefreshDisplay();
+                return;
+            }
+            if (State == TimerState.Running && now >= endUtc)
+            {
+                LastExpiryWasLoop = false;
                 expiredAtUtc = endUtc;
                 acknowledged = false;
                 SetState(TimerState.Expired);
@@ -352,6 +457,8 @@ namespace HourglassMulti
                     text = TimeParser.FormatLong(endUtc - now);
                     progress = total.Ticks > 0 ? (float)((endUtc - now).TotalMilliseconds / total.TotalMilliseconds) : 0f;
                     barColor = RunColor;
+                    if (now < flashUntilUtc)
+                        back = ((long)((flashUntilUtc - now).TotalMilliseconds / 400)) % 2 == 0 ? FlashBack : CardBack;
                     break;
                 case TimerState.Paused:
                     text = TimeParser.FormatLong(remaining);
@@ -379,6 +486,12 @@ namespace HourglassMulti
             Invalidate(new Rectangle(0, ClientSize.Height - Ui.Px(4), ClientSize.Width, Ui.Px(4)));
         }
 
+        void UpdateLoopLabel()
+        {
+            string t = loopCount > 0 ? "Loop (" + loopCount + "x)" : "Loop";
+            if (chkLoop.Text != t) chkLoop.Text = t;
+        }
+
         void RaiseChanged()
         {
             if (Changed != null) Changed(this, EventArgs.Empty);
@@ -394,7 +507,7 @@ namespace HourglassMulti
             if (State == TimerState.Running) a = endUtc.Ticks;
             else if (State == TimerState.Paused) a = remaining.Ticks;
             else if (State == TimerState.Expired) a = expiredAtUtc.Ticks;
-            return string.Join("\t", new[] { "T", t, i, State.ToString(), a.ToString(CultureInfo.InvariantCulture), b.ToString(CultureInfo.InvariantCulture), acknowledged ? "1" : "0" });
+            return string.Join("\t", new[] { "T", t, i, State.ToString(), a.ToString(CultureInfo.InvariantCulture), b.ToString(CultureInfo.InvariantCulture), acknowledged ? "1" : "0", loop ? "1" : "0" });
         }
 
         public static TimerCard Deserialize(string line)
@@ -411,6 +524,7 @@ namespace HourglassMulti
             long.TryParse(p[5], NumberStyles.Integer, CultureInfo.InvariantCulture, out b);
             c.total = new TimeSpan(b);
             c.acknowledged = p[6] == "1";
+            if (p.Length >= 8 && p[7] == "1") c.chkLoop.Checked = true;
             switch (st)
             {
                 case TimerState.Running: c.endUtc = new DateTime(a, DateTimeKind.Utc); break;

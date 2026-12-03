@@ -31,6 +31,15 @@ namespace HourglassMulti
             return d;
         }
 
+        /// <summary>true para entradas do tipo "until 17:30" (um horário, não uma duração).</summary>
+        public static bool IsClockTime(string text)
+        {
+            if (text == null) return false;
+            string s = text.Trim().ToLowerInvariant();
+            foreach (var p in UntilPrefixes) if (s.StartsWith(p)) return true;
+            return false;
+        }
+
         public static bool TryParse(string text, DateTime now, out TimeSpan result)
         {
             result = TimeSpan.Zero;

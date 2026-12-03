@@ -37,7 +37,11 @@ Para uma nova versão, altere `Version` em `src/AppInfo.cs`.
 - **Start all / Pause all / Stop all** agem em todos de uma vez.
 - Quando expira: o card pisca em vermelho, toca um som, a barra de tarefas pisca e aparece uma notificação. Clique no card para silenciar.
 - Clicar no campo de tempo de um contador rodando permite digitar um novo tempo e apertar Enter para reiniciar.
+- **Loop** (caixa em cada contador): quando o tempo acaba, avisa uma vez (som, pisca, notificação) e recomeça sozinho. Mostra quantas voltas já deu, ex.: "Loop (3x)".
+- **Reordenar**: arraste o contador pela alça ⠿ no canto superior esquerdo (ou pelo fundo do card).
+- **On top** (barra de baixo): mantém a janela sempre por cima de qualquer aplicativo.
 - Menu **⋯**: sempre no topo, som, repetir som, notificação, remover contadores parados.
+- Modo portátil / testes: defina a variável de ambiente `HOURGLASS_DATA` com outra pasta para guardar os dados lá.
 - Contadores, estados (inclusive rodando/pausado) e posição da janela são salvos em `%APPDATA%\HourglassMulti\timers.txt` e restaurados ao reabrir.
 
 ### Formatos de tempo aceitos
