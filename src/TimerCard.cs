@@ -84,6 +84,7 @@ namespace HourglassMulti
 
             txtTime = new TextBox { BorderStyle = BorderStyle.None, TextAlign = HorizontalAlignment.Center, Font = new Font("Segoe UI Light", 16f), BackColor = CardBack };
             txtTime.KeyDown += TxtTime_KeyDown;
+            txtTime.KeyPress += TxtTime_KeyPress;
             txtTime.GotFocus += TxtTime_GotFocus;
             txtTime.LostFocus += TxtTime_LostFocus;
             tip.SetToolTip(txtTime, "Ex.: 90 seconds, 5 min, 1h30m, 1:30, 25 (minutos), until 17:30, até 5pm");
@@ -276,7 +277,14 @@ namespace HourglassMulti
         void TxtTitle_KeyDown(object sender, KeyEventArgs e)
         {
             if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; EndEditTitle(true); txtTime.Focus(); }
-            else if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; EndEditTitle(false); Parent.Focus(); }
+            else if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; EndEditTitle(false); ClearFocus(); }
+        }
+
+        /// <summary>Tira o foco do campo (o cursor some e a contagem volta a aparecer normalmente).</summary>
+        void ClearFocus()
+        {
+            Form f = FindForm();
+            if (f != null) f.ActiveControl = null;
         }
 
         // ------------------------------------------------------------------ campo de tempo
@@ -284,12 +292,26 @@ namespace HourglassMulti
         void TxtTime_GotFocus(object sender, EventArgs e)
         {
             Acknowledge();
-            editingTime = true;
-            if (State != TimerState.Idle)
+            if (State == TimerState.Idle)
             {
-                txtTime.Text = input;
+                editingTime = true;
+                BeginInvoke(new MethodInvoker(txtTime.SelectAll));
             }
-            BeginInvoke(new MethodInvoker(txtTime.SelectAll));
+            // contador rodando/pausado: continua mostrando a contagem;
+            // só entra em modo de edição quando a pessoa começar a digitar (TxtTime_KeyPress)
+        }
+
+        void TxtTime_KeyPress(object sender, KeyPressEventArgs e)
+        {
+            if (editingTime || State == TimerState.Idle) return;
+            if (char.IsControl(e.KeyChar) && e.KeyChar != '\b') return;
+            BeginTimeEdit();
+        }
+
+        void BeginTimeEdit()
+        {
+            editingTime = true;
+            txtTime.Text = "";   // o que for digitado substitui a contagem
         }
 
         void TxtTime_LostFocus(object sender, EventArgs e)
@@ -309,13 +331,20 @@ namespace HourglassMulti
             if (e.KeyCode == Keys.Enter)
             {
                 e.SuppressKeyPress = true;
-                if (StartFromText(txtTime.Text)) Parent.Focus();
+                if (!editingTime) { ClearFocus(); return; }   // nada digitado: não reinicia
+                if (StartFromText(txtTime.Text)) ClearFocus();
             }
             else if (e.KeyCode == Keys.Escape)
             {
                 e.SuppressKeyPress = true;
-                txtTime.Text = input;
-                Parent.Focus();
+                if (State == TimerState.Idle) txtTime.Text = input;
+                editingTime = false;
+                ClearFocus();
+                RefreshDisplay();
+            }
+            else if (e.KeyCode == Keys.Delete && !editingTime && State != TimerState.Idle)
+            {
+                BeginTimeEdit();
             }
         }
 
