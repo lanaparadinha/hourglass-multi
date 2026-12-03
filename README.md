@@ -2,6 +2,19 @@
 
 Timer para Windows inspirado no [Hourglass](https://github.com/dziemborowicz/hourglass), mas com **vários contadores na mesma janela**, cada um podendo rodar ao mesmo tempo.
 
+## Instalar
+
+1. Baixe o **`HourglassSetup.exe`** da página de [Releases](https://github.com/lanaparadinha/hourglass-multi/releases/latest).
+2. Execute e clique em **Install**. Não precisa de administrador: instala só para o seu usuário em `%LOCALAPPDATA%\Programs\Hourglass`.
+3. Ele aparece no Menu Iniciar. Para remover: **Configurações > Aplicativos > Aplicativos instalados > Hourglass Multi > Desinstalar**.
+
+> O executável não é assinado digitalmente, então o Windows SmartScreen pode avisar
+> "O Windows protegeu o computador". Clique em **Mais informações > Executar assim mesmo**.
+
+Para atualizar, basta rodar o instalador de uma versão nova: os contadores salvos são mantidos.
+
+Instalação silenciosa: `HourglassSetup.exe /silent`
+
 ## Compilar
 
 Não precisa instalar nada: usa o compilador C# que já vem no Windows (.NET Framework 4.x).
@@ -10,7 +23,11 @@ Não precisa instalar nada: usa o compilador C# que já vem no Windows (.NET Fra
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-Gera `bin\Hourglass.exe` (um único arquivo, pode copiar para qualquer lugar).
+Gera:
+- `bin\Hourglass.exe` — o programa (roda direto, sem instalar)
+- `dist\HourglassSetup.exe` — o instalador, com o programa embutido
+
+Para uma nova versão, altere `Version` em `src/AppInfo.cs`.
 
 ## Uso
 
@@ -39,3 +56,6 @@ Gera `bin\Hourglass.exe` (um único arquivo, pode copiar para qualquer lugar).
 - `src/TimerCard.cs` — um contador (card) com Start/Pause/Resume/Stop/Restart
 - `src/MainForm.cs` — janela com a lista de cards, alarme, notificação e persistência
 - `src/Program.cs` — entrada, DPI, ícone, som gerado em memória
+- `src/AppInfo.cs` — nome, versão e link do repositório
+- `installer/Setup.cs` — instalador/desinstalador (atalhos, "Aplicativos instalados", iniciar com o Windows)
+- `assets/hourglass.ico` — ícone (gerado por `tools/make-icon.ps1`)

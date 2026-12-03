@@ -6,9 +6,10 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyTitle("Hourglass Multi")]
-[assembly: System.Reflection.AssemblyProduct("Hourglass Multi")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyTitle(HourglassMulti.AppInfo.Name)]
+[assembly: System.Reflection.AssemblyProduct(HourglassMulti.AppInfo.Name)]
+[assembly: System.Reflection.AssemblyVersion(HourglassMulti.AppInfo.Version + ".0")]
+[assembly: System.Reflection.AssemblyFileVersion(HourglassMulti.AppInfo.Version + ".0")]
 
 namespace HourglassMulti
 {
@@ -64,7 +65,11 @@ namespace HourglassMulti
         {
             get
             {
-                if (icon == null) icon = DrawIcon();
+                if (icon == null)
+                {
+                    var s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("app.ico");
+                    icon = s != null ? new Icon(s) : DrawIcon();
+                }
                 return icon;
             }
         }
